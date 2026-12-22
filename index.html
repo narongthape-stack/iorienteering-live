@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="th">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>iOrienteering Live</title>
+  <link rel="preconnect" href="https://unpkg.com">
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+  <style>
+    :root{--bg:#070b14;--panel:#111827;--line:#26344d;--text:#e5edf7;--muted:#94a3b8;--accent:#38bdf8;--live:#10b981}
+    *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px system-ui,"Noto Sans Thai",sans-serif}
+    header{height:58px;padding:8px 12px;display:flex;align-items:center;justify-content:space-between;gap:10px;border-bottom:1px solid var(--line);background:#0f172a}
+    h1{margin:0;font-size:16px}.sub{font-size:11px;color:var(--muted)}
+    .row{display:flex;gap:7px;align-items:center}.wrap{flex-wrap:wrap}
+    button,input,select{font:inherit;color:inherit}button{border:1px solid var(--line);border-radius:8px;padding:7px 10px;background:#1e293b;cursor:pointer}
+    button.primary{background:#0369a1;border-color:#38bdf8}button.live{background:#065f46;border-color:#10b981}
+    input,select{border:1px solid var(--line);border-radius:8px;padding:7px;background:#090f1d}
+    .tabs{display:flex;gap:6px;padding:8px 12px 0;border-bottom:1px solid var(--line)}
+    .tab{border-radius:8px 8px 0 0;border-bottom:0}.tab.on{background:#070b14;border-color:#38bdf8;color:#7dd3fc}
+    main{padding:10px}.view{display:none}.view.on{display:grid}
+    #liveView{grid-template-columns:minmax(0,1fr) 300px;gap:10px}#map{height:calc(100vh - 150px);min-height:430px;border:1px solid var(--line);border-radius:10px}
+    .card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px}
+    .list{max-height:calc(100vh - 205px);overflow:auto}.runner{display:grid;grid-template-columns:12px 1fr auto;gap:7px;padding:8px;border-bottom:1px solid var(--line)}
+    .dot{width:10px;height:10px;border-radius:50%;margin-top:4px}.mono{font-family:ui-monospace,monospace}.muted{color:var(--muted)}
+    .stats{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-top:8px}.stat{background:#090f1d;border:1px solid var(--line);border-radius:8px;padding:8px}.stat b{display:block;font-size:17px}
+    .toast{position:fixed;right:14px;bottom:14px;background:#111827;border:1px solid #38bdf8;padding:9px 12px;border-radius:8px;z-index:9999}
+    #replayMap{height:500px;border:1px solid var(--line);border-radius:10px}.drop{border:1px dashed var(--line);border-radius:8px;padding:18px;text-align:center}
+    @media(max-width:800px){#liveView{grid-template-columns:1fr}.list{max-height:220px}#map{height:56vh}.stats{grid-template-columns:repeat(2,1fr)}header{height:auto;flex-wrap:wrap}}
+  </style>
+</head>
+<body>
+<header>
+  <div><h1>iOrienteering Live</h1><div class="sub">GPS live tracker &amp; replay</div></div>
+  <div class="row wrap">
+    <span class="muted">Event</span><input id="event" value="108160" size="8">
+    <button id="connect" class="primary">เชื่อมต่อ</button>
+  </div>
+</header>
+<nav class="tabs">
+  <button class="tab on" data-view="liveView">📡 Live Map</button>
+  <button class="tab" data-view="runnerView">🏃 Runner Beacon</button>
+  <button class="tab" data-view="replayView">🎬 Replay / GPX</button>
+</nav>
+<main>
+  <section id="liveView" class="view on">
+    <div class="card" style="padding:8px">
+      <div id="map"></div>
+      <div class="row wrap" style="margin-top:8px">
+        <button id="fit" class="primary">พอดีจอ</button>
+        <button id="clear">ล้างข้อมูลสด</button>
+        <span id="syncStatus" class="muted">Multi-tab sync</span>
+      </div>
+    </div>
+    <aside class="card"><h3>นักกีฬาสด <span id="count" class="muted">0 คน</span></h3><div id="runnerList" class="list"></div></aside>
+  </section>
+  <section id="runnerView" class="view">
+    <div class="card">
+      <div class="row wrap">
+        <input id="name" value="นักกีฬา 01" placeholder="ชื่อ">
+        <input id="bib" value="101" placeholder="Bib" size="8">
+        <input id="cat" value="Open" placeholder="Category" size="10">
+        <input id="color" type="color" value="#38bdf8">
+        <button id="start" class="live">▶ เริ่มส่ง GPS</button>
+        <button id="stop" disabled>■ หยุด</button>
+      </div>
+      <div class="stats">
+        <div class="stat"><span class="muted">ระยะทาง</span><b id="dist">0.00 km</b></div>
+        <div class="stat"><span class="muted">ความเร็ว</span><b id="speed">0.0 km/h</b></div>
+        <div class="stat"><span class="muted">ความแม่นยำ</span><b id="accuracy">— m</b></div>
+        <div class="stat"><span class="muted">จุดที่ส่ง</span><b id="points">0</b></div>
+      </div>
+      <p id="log" class="muted">ต้องอนุญาตสิทธิ์ตำแหน่ง และเปิดผ่าน HTTPS</p>
+    </div>
+  </section>
+  <section id="replayView" class="view">
+    <div class="card">
+      <div class="row wrap" style="margin-bottom:8px">
+        <label class="drop" for="gpx">เลือกไฟล์ GPX<input id="gpx" type="file" accept=".gpx" hidden></label>
+        <button id="play" class="primary" disabled>▶ Play</button>
+        <input id="speedRange" type="range" min="1" max="100" value="20" style="width:240px">
+        <span id="replayTime" class="mono">00:00:00</span>
+      </div>
+      <div id="replayMap"></div>
+    </div>
+  </section>
+</main>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+const runners=new Map(), channel=new BroadcastChannel('iorienteering-live');
+const defaultCenter=[14.3235,101.3200];
+let map, replayMap, replayMarkers=[], replayTrack=[], replayTimer=null, replayIndex=0, watch=null, wake=null;
+let points=[], lastPoint=null, lastSent=0;
+
+function toast(text){const el=document.createElement('div');el.className='toast';el.textContent=text;document.body.appendChild(el);setTimeout(()=>el.remove(),3000)}
+function dist(a,b){const R=6371000,p=Math.PI/180,dP=(b.lat-a.lat)*p,dL=(b.lng-a.lng)*p,x=Math.sin(dP/2)**2+Math.cos(a.lat*p)*Math.cos(b.lat*p)*Math.sin(dL/2)**2;return R*2*Math.atan2(Math.sqrt(x),Math.sqrt(1-x))}
+function fmt(s){s=Math.max(0,Math.floor(s));return [Math.floor(s/3600),Math.floor(s%3600/60),s%60].map(x=>String(x).padStart(2,'0')).join(':')}
+function channelName(){return 'iorienteering-live-'+$('event').value.trim()}
+function id(){return ($('bib').value.trim()||'anon')+'-'+Date.now().toString(36)}
+
+map=L.map('map').setView(defaultCenter,15);
+L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{attribution:'&copy; OpenStreetMap'}).addTo(map);
+replayMap=L.map('replayMap').setView(defaultCenter,15);
+L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{attribution:'&copy; OpenStreetMap'}).addTo(replayMap);
+
+let bc;
+function connect(){
+  if(bc)bc.close();
+  bc=new BroadcastChannel(channelName());
+  bc.onmessage=e=>{if(e.data?.type==='runner')upsert(e.data.payload)};
+  $('syncStatus').textContent='Multi-tab sync: '+channelName();
+  toast('เชื่อม Event '+$('event').value);
+}
+function upsert(r){
+  r.last=Date.now();runners.set(r.id,r);
+  renderRunners();
+}
+function renderRunners(){
+  const list=[...runners.values()].sort((a,b)=>b.distance-a.distance);
+  $('count').textContent=list.length+' คน';
+  $('runnerList').innerHTML=list.map(r=>`<div class="runner"><span class="dot" style="background:${r.color}"></span><div><b>${r.name}</b><br><span class="muted">${r.bib} · ${r.category}</span></div><div class="mono">${(r.distance/1000).toFixed(2)} km</div></div>`).join('');
+  map.eachLayer(layer=>{if(layer._isRunner)map.removeLayer(layer)});
+  list.forEach(r=>{
+    if(!r.latLng)return;
+    const icon=L.divIcon({className:'',html:`<div style="width:22px;height:22px;border:2px solid white;border-radius:50%;background:${r.color};color:white;font-size:9px;text-align:center;line-height:18px">${r.bib.slice(-2)}</div>`});
+    const marker=L.marker(r.latLng,{icon}).addTo(map);marker._isRunner=true;
+  });
+}
+
+async function start(){
+  if(!navigator.geolocation){toast('เบราว์เซอร์ไม่รองรับ GPS');return}
+  points=[];lastPoint=null;lastSent=0;
+  if('wakeLock' in navigator)try{wake=await navigator.wakeLock.request('screen')}catch(e){}
+  $('start').disabled=true;$('stop').disabled=false;
+  const runnerId=id();
+  watch=navigator.geolocation.watchPosition(p=>{
+    const latLng={lat:p.coords.latitude,lng:p.coords.longitude};
+    const now=Date.now(),moved=lastPoint?dist(lastPoint,latLng):Infinity;
+    if(now-lastSent<3000&&moved<3)return;
+    lastSent=now;
+    let distance=0;if(lastPoint)distance=(points.at(-1)?.distance||0)+dist(lastPoint,latLng);
+    else distance=0;
+    const speed=lastPoint&&p.timestamp?(dist(lastPoint,latLng)/(Math.max(1,(p.timestamp-(points.at(-1)?.stamp||p.timestamp))/1000))*3.6):0;
+    points.push({lat:latLng.lat,lng:latLng.lng,distance,stamp:p.timestamp});
+    lastPoint=latLng;
+    const payload={id:runnerId,bib:$('bib').value,name:$('name').value,category:$('cat').value,color:$('color').value,latLng,distance};
+    upsert(payload);if(bc)bc.postMessage({type:'runner',payload});
+    $('dist').textContent=(distance/1000).toFixed(2)+' km';$('speed').textContent=speed.toFixed(1)+' km/h';$('accuracy').textContent=Math.round(p.coords.accuracy)+' m';$('points').textContent=points.length;
+    $('log').textContent='ส่งพิกัดล่าสุด '+new Date().toLocaleTimeString('th-TH');
+  },e=>{$('log').textContent='GPS error: '+e.message}, {enableHighAccuracy:true,maximumAge:1000,timeout:15000});
+}
+function stop(){
+  if(watch!==null)navigator.geolocation.clearWatch(watch);watch=null;
+  if(wake)wake.release();wake=null;$('start').disabled=false;$('stop').disabled=true;
+  if(points.length>1){replayTrack=points.map(p=>[p.lat,p.lng]);drawReplayTrack();toast('บันทึกเส้นทางใน Replay แล้ว')}
+}
+
+function parseGPX(text){
+  const doc=new DOMParser().parseFromString(text,'application/xml');
+  const pts=[...doc.querySelectorAll('trkpt')].map(p=>[+p.getAttribute('lat'),+p.getAttribute('lon')]);
+  replayTrack=pts;if(pts.length){replayIndex=0;drawReplayTrack();$('play').disabled=false;toast('โหลด GPX '+pts.length+' จุด')}
+}
+function drawReplayTrack(){
+  replayMarkers.forEach(m=>replayMap.removeLayer(m));replayMarkers=[];
+  if(!replayTrack.length)return;
+  replayMarkers.push(L.polyline(replayTrack,{color:'#38bdf8',weight:4}).addTo(replayMap));
+  replayMarkers.push(L.marker(replayTrack[0],{title:'Start'}).addTo(replayMap));
+  replayMap.fitBounds(L.latLngBounds(replayTrack),{padding:[20,20]});
+}
+$('gpx').onchange=e=>{const f=e.target.files[0];if(f){const r=new FileReader;r.onload=()=>parseGPX(r.result);r.readAsText(f)}};
+$('play').onclick=()=>{
+  if(replayTimer){clearInterval(replayTimer);replayTimer=null;$('play').textContent='▶ Play';return}
+  $('play').textContent='■ Stop';let runner=L.marker(replayTrack[0]).addTo(replayMap);replayMarkers.push(runner);replayIndex=0;
+  replayTimer=setInterval(()=>{if(replayIndex>=replayTrack.length){clearInterval(replayTimer);replayTimer=null;$('play').textContent='▶ Play';return}runner.setLatLng(replayTrack[replayIndex]);replayIndex++;$('replayTime').textContent=fmt(replayIndex*+$('speedRange').value/20)},+$('speedRange').value*5);
+};
+
+document.querySelectorAll('.tab').forEach(b=>b.onclick=()=>{
+  document.querySelectorAll('.tab').forEach(x=>x.classList.remove('on'));b.classList.add('on');
+  document.querySelectorAll('.view').forEach(v=>v.classList.remove('on'));$(b.dataset.view).classList.add('on');
+  setTimeout(()=>{map.invalidateSize();replayMap.invalidateSize()},100);
+});
+$('connect').onclick=connect;$('start').onclick=start;$('stop').onclick=stop;
+$('fit').onclick=()=>{const points=[...runners.values()].map(r=>r.latLng).filter(Boolean);if(points.length)map.fitBounds(points,{padding:[30,30]})};
+$('clear').onclick=()=>{runners.clear();renderRunners()};
+const params=new URLSearchParams(location.search);if(params.get('event'))$('event').value=params.get('event');if(params.get('mode')==='runner')document.querySelector('[data-view="runnerView"]').click();
+connect();
+</script>
+</body>
+</html>
