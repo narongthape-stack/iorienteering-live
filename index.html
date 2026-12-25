@@ -95,7 +95,7 @@
     <div class="row" style="justify-content:space-between"><h2>Firebase online sync</h2><button id="closeSettings">✕</button></div>
     <p class="muted">ใส่ Firebase Web config เพื่อซิงค์ GPS และประวัติข้ามมือถือทุกเครื่องใน Race Shortcode เดียวกัน เปิดใช้ Firestore และ Anonymous Authentication ใน Firebase Console ก่อน</p>
     <label class="field">Firebase config (JSON)<textarea id="firebaseConfig" class="mono" placeholder='{"apiKey":"...","authDomain":"...","projectId":"...","appId":"..."}'></textarea></label>
-    <div class="row wrap"><button id="saveSettings" class="primary">บันทึกและเชื่อมต่อ</button><button id="clearSettings">ล้างการตั้งค่า</button></div>
+    <div class="row wrap"><button id="saveSettings" class="primary">บันทึกและเชื่อมต่อ</button><button id="clearSettings">คืนค่า Firebase เริ่มต้น</button></div>
     <p class="muted">Config นี้เป็น public web config ไม่ใช่รหัสผ่าน ใช้กับงานสาธารณะเท่านั้นและตั้ง Firestore Rules ให้จำกัด path ตาม Race Shortcode</p>
   </div>
 </div>
@@ -105,9 +105,18 @@
 <script src="https://www.gstatic.com/firebasejs/10.12.5/firebase-firestore-compat.js"></script>
 <script>
 const $=id=>document.getElementById(id);
+const DEFAULT_FIREBASE_CONFIG={
+  apiKey:'AIzaSyA4QvDclSrTabFNglx-q0Owcf05q8vl6MA',
+  authDomain:'iorswu.firebaseapp.com',
+  projectId:'iorswu',
+  storageBucket:'iorswu.firebasestorage.app',
+  messagingSenderId:'793410432572',
+  appId:'1:793410432572:web:b80abd1df31ac0b22e1d39',
+  measurementId:'G-Z6TF88Q65X'
+};
 const runners=new Map(),defaultCenter=[14.3235,101.3200];
 let map,replayMap,liveLayer,replayLayers=[],replayTrack=[],replayTimer=null,replayMarker=null,replayIndex=0;
-let watch=null,wake=null,points=[],lastPoint=null,lastSent=0,bc=null,db=null,auth=null;
+let watch=null,wake=null,points=[],lastPoint=null,lastSent=0,bc=null,db=null,auth=null,firebaseReady=Promise.resolve();
 let activeCode='',runnerId='',sessionId='',unsubRunners=null,unsubSessions=null,writeErrorShown=false;
 
 function toast(text){const el=document.createElement('div');el.className='toast';el.textContent=text;document.body.appendChild(el);setTimeout(()=>el.remove(),3500)}
@@ -121,6 +130,7 @@ function storedRemove(key){try{localStorage.removeItem(key)}catch(e){}}
 function localHistoryKey(){return 'iorienteering-history-'+activeCode}
 function readLocalHistory(){try{return JSON.parse(storedGet(localHistoryKey(),'[]'))}catch(e){return []}}
 function reportWriteError(err){$('log').textContent='ซิงค์ Firebase ไม่สำเร็จ: '+err.message+' (ตรวจสอบ Firestore และ Rules)';if(!writeErrorShown){writeErrorShown=true;toast('Firebase sync error: '+err.message)}}
+function setFirebaseStatus(text){$('syncStatus').textContent=text}
 
 if(typeof L!=='undefined'){
   map=L.map('map').setView(defaultCenter,15);
@@ -159,9 +169,9 @@ function connect(){
     unsubSessions=eventRef.collection('sessions').orderBy('startedAt','desc').limit(100).onSnapshot(snapshot=>{
       renderHistory(snapshot.docs.map(d=>({id:d.id,...d.data(),cloud:true})));
     },reportWriteError);
-    $('syncStatus').textContent='LIVE · Firebase · '+code;
+    setFirebaseStatus('LIVE · Firebase · '+code);
   }else{
-    $('syncStatus').textContent='Local / same browser only · ตั้งค่า Firebase เพื่อแชร์ข้ามมือถือ';
+    setFirebaseStatus('Local / same browser only · ตั้งค่า Firebase เพื่อแชร์ข้ามมือถือ');
   }
   toast('เชื่อม Race '+code+' แล้ว');
 }
@@ -196,14 +206,17 @@ function firebaseConfigFromInput(){
 async function configureFirebase(config){
   if(!config){toast('Firebase config ไม่ถูกต้อง (ต้องมี apiKey, projectId และ appId)');return}
   try{
+    if(typeof firebase==='undefined')throw new Error('Firebase SDK โหลดไม่ได้ ตรวจสอบอินเทอร์เน็ตแล้วรีเฟรช');
+    setFirebaseStatus('กำลังเชื่อม Firebase…');
     const app=firebase.apps.find(a=>a.name==='iorienteering-live')||firebase.initializeApp(config,'iorienteering-live');
     if(app.options.projectId!==config.projectId)throw new Error('Firebase project mismatch');
     db=firebase.firestore(app);auth=firebase.auth(app);
-    await auth.signInAnonymously();
-    try{localStorage.setItem('iorienteering-firebase-config',JSON.stringify(config))}catch(e){}
+    firebaseReady=auth.currentUser?Promise.resolve():auth.signInAnonymously();
+    await firebaseReady;
+    storedSet('iorienteering-firebase-config',JSON.stringify(config));
     $('modalSettings').classList.remove('open');
     connect();
-  }catch(e){db=null;auth=null;$('syncStatus').textContent='Firebase connect error';toast('เชื่อม Firebase ไม่สำเร็จ: '+e.message)}
+  }catch(e){db=null;auth=null;firebaseReady=Promise.resolve();setFirebaseStatus('Firebase connect error');toast('เชื่อม Firebase ไม่สำเร็จ: '+e.message)}
 }
 function eventRef(){return db.collection('events').doc(docId(activeCode))}
 function sessionRef(){return eventRef().collection('sessions').doc(sessionId)}
@@ -218,10 +231,17 @@ async function start(){
   if('wakeLock'in navigator)try{wake=await navigator.wakeLock.request('screen')}catch(e){}
   $('start').disabled=true;$('stop').disabled=false;
   if(db){
-    const now=Date.now();
-    sessionRef().set({id:sessionId,runnerId,bib:$('bib').value.trim(),name:$('name').value.trim(),category:$('cat').value.trim(),startedAt:now,endedAt:null,status:'running',ownerUid:auth.currentUser.uid})
-      .then(()=>trackRef().set({id:runnerId,bib:$('bib').value.trim(),name:$('name').value.trim(),category:$('cat').value.trim(),color:$('color').value,pointCount:0,totalDistance:0,ownerUid:auth.currentUser.uid}))
-      .catch(reportWriteError);
+    try{
+      await firebaseReady;
+      if(!auth?.currentUser)throw new Error('Anonymous Authentication ยังไม่พร้อม');
+      const now=Date.now(),ownerUid=auth.currentUser.uid;
+      await sessionRef().set({id:sessionId,runnerId,bib:$('bib').value.trim(),name:$('name').value.trim(),category:$('cat').value.trim(),startedAt:now,endedAt:null,status:'running',ownerUid});
+      await trackRef().set({id:runnerId,bib:$('bib').value.trim(),name:$('name').value.trim(),category:$('cat').value.trim(),color:$('color').value,pointCount:0,totalDistance:0,ownerUid});
+    }catch(e){
+      $('start').disabled=false;$('stop').disabled=true;
+      if(wake){wake.release().catch(()=>{});wake=null}
+      reportWriteError(e);return;
+    }
   }
   watch=navigator.geolocation.watchPosition(p=>{
     const latLng={lat:p.coords.latitude,lng:p.coords.longitude},now=Date.now();
@@ -334,16 +354,16 @@ document.querySelectorAll('.tab').forEach(b=>b.onclick=()=>{
 });
 $('connect').onclick=connect;$('start').onclick=start;$('stop').onclick=stop;
 $('fit').onclick=()=>{const coords=[...runners.values()].map(r=>r.latLng).filter(Boolean);if(map&&coords.length)map.fitBounds(coords,{padding:[30,30]})};
-$('btnSettings').onclick=()=>{$('modalSettings').classList.add('open');$('firebaseConfig').value=storedGet('iorienteering-firebase-config')};
+$('btnSettings').onclick=()=>{$('modalSettings').classList.add('open');$('firebaseConfig').value=storedGet('iorienteering-firebase-config',JSON.stringify(DEFAULT_FIREBASE_CONFIG,null,2))};
 $('closeSettings').onclick=()=>$('modalSettings').classList.remove('open');
 $('saveSettings').onclick=()=>configureFirebase(firebaseConfigFromInput());
-$('clearSettings').onclick=()=>{storedRemove('iorienteering-firebase-config');$('firebaseConfig').value='';clearSubscriptions();db=null;auth=null;connect();toast('ลบ Firebase config จากเบราว์เซอร์แล้ว')};
+$('clearSettings').onclick=()=>{storedRemove('iorienteering-firebase-config');$('firebaseConfig').value=JSON.stringify(DEFAULT_FIREBASE_CONFIG,null,2);configureFirebase(DEFAULT_FIREBASE_CONFIG)};
 $('shareRunner').onclick=()=>{const url=new URL(location.href);url.searchParams.set('code',activeCode);url.searchParams.set('mode','runner');if(navigator.clipboard?.writeText)navigator.clipboard.writeText(url.href).then(()=>toast('คัดลอกลิงก์ Runner แล้ว')).catch(()=>prompt('คัดลอกลิงก์นักกีฬา',url.href));else prompt('คัดลอกลิงก์นักกีฬา',url.href)};
 const params=new URLSearchParams(location.search),savedCode=storedGet('iorienteering-code');
 $('event').value=params.get('code')||params.get('event')||savedCode||$('event').value;
 if(params.get('mode')==='runner')document.querySelector('[data-view="runnerView"]').click();
 connect();
-try{const raw=storedGet('iorienteering-firebase-config');if(raw)configureFirebase(JSON.parse(raw))}catch(e){toast('Firebase config ในเบราว์เซอร์ไม่ถูกต้อง')}
+try{const raw=storedGet('iorienteering-firebase-config');configureFirebase(raw?JSON.parse(raw):DEFAULT_FIREBASE_CONFIG)}catch(e){toast('Firebase config ในเบราว์เซอร์ไม่ถูกต้อง: '+e.message)}
 </script>
 </body>
 </html>

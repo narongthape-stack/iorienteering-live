@@ -2,56 +2,23 @@
 
 Static live GPS tracking and race replay app for GitHub Pages. A race shortcode (for example, `IwL67F3`) is the shared session key. Runners open the app link with `?code=IwL67F3&mode=runner`, start GPS, and viewers open the same code to see current positions, route trails, and saved session playback.
 
-## Enable cross-device live sync
+## Firebase setup
 
-The app needs a Firebase project to share live positions and history across devices:
+The supplied Firebase Web app configuration is preloaded, so the app attempts anonymous sign-in and Firestore connection automatically. This browser config is public by design; it is not an access-control secret. Firestore rules enforce access.
 
-1. Create a Firebase project, add a Web app, and copy its Firebase config.
-2. Enable **Authentication → Sign-in method → Anonymous**.
-3. Create a **Cloud Firestore** database.
-4. In Firebase Authentication settings, add the GitHub Pages host (for example, `narongthape-stack.github.io`) as an authorized domain.
-5. In the app, choose **Firebase**, paste the Web config JSON, and connect. Repeat on each runner/viewer device using the same project.
-6. Have all participants connect to the same iOrienteering shortcode. The app can generate a runner link containing that code.
+In the Firebase project `iorswu`:
 
-Without Firebase, the map syncs only between tabs on the same browser. GPS requires HTTPS and location permission. The app tracks GPS separately; iOrienteering QR/checkpoint results do not provide continuous GPS positions to this page.
+1. Enable **Authentication → Sign-in method → Anonymous**.
+2. Create a **Cloud Firestore** database.
+3. Under **Authentication → Settings → Authorized domains**, add `narongthape-stack.github.io`.
+4. Sign in to Firebase CLI with an account that has access to this project, then deploy the included rules from this repository:
 
-## Firestore rules for public race sessions
+   ```sh
+   firebase deploy --only firestore:rules --project iorswu
+   ```
 
-Enable Anonymous Authentication, then use rules that allow any signed-in anonymous app user to read public race data, while allowing each device to write only sessions it created. Race data and runner locations are public to anyone using the app, so do not use this setup for private events or sensitive tracking.
+5. Open the app using the same iOrienteering shortcode on all runner and viewer devices. Runner links include `?code=IwL67F3&mode=runner`.
 
-```text
-rules_version = '2';
-service cloud.firestore {
-  match /databases/{database}/documents {
-    function signedIn() {
-      return request.auth != null;
-    }
-    match /events/{race}/runners/{runnerId} {
-      allow read: if signedIn();
-      allow create, update: if signedIn()
-        && request.resource.data.ownerUid == request.auth.uid;
-      allow delete: if signedIn() && resource.data.ownerUid == request.auth.uid;
-    }
-    match /events/{race}/sessions/{sessionId} {
-      allow read: if signedIn();
-      allow create: if signedIn()
-        && request.resource.data.ownerUid == request.auth.uid;
-      allow update: if signedIn()
-        && resource.data.ownerUid == request.auth.uid
-        && request.resource.data.ownerUid == request.auth.uid;
-      match /tracks/{runnerId} {
-        allow read: if signedIn();
-        allow write: if signedIn()
-          && get(/databases/$(database)/documents/events/$(race)/sessions/$(sessionId)).data.ownerUid == request.auth.uid;
-        match /points/{pointId} {
-          allow read: if signedIn();
-          allow write: if signedIn()
-            && get(/databases/$(database)/documents/events/$(race)/sessions/$(sessionId)).data.ownerUid == request.auth.uid;
-        }
-      }
-    }
-  }
-}
-```
+`firestore.rules` lets anonymous-authenticated race participants read live race data and history. Each device may create and update only its own runner/session data. Do not replace these rules with public unrestricted writes: that would let anyone overwrite or inject locations into races. Location trails are shared with other participants using that shortcode, so runners should opt in before starting GPS. iOrienteering's own checkpoint results do not supply continuous GPS to this app.
 
-Saved session tracks are written as individual GPS point documents, so long runs do not exceed Firestore's per-document size limit. Without configured Firebase, finished runs are retained locally in that browser for replay.
+Tracks are saved as individual point documents, avoiding Firestore's per-document size limit. If Firebase or its SDK cannot connect, the app reports local-only status and keeps finished replay history in that browser.
