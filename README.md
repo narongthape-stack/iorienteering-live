@@ -22,3 +22,9 @@ In the Firebase project `iorswu`:
 `firestore.rules` lets anonymous-authenticated race participants read live race data and history. Each device may create and update only its own runner/session data. Do not replace these rules with public unrestricted writes: that would let anyone overwrite or inject locations into races. Location trails are shared with other participants using that shortcode, so runners should opt in before starting GPS. iOrienteering's own checkpoint results do not supply continuous GPS to this app.
 
 Tracks are saved as individual point documents, avoiding Firestore's per-document size limit. If Firebase or its SDK cannot connect, the app reports local-only status and keeps finished replay history in that browser.
+
+## Start device GPS tracking
+
+The runner opens the tracker link for their race, confirms the same shortcode, and presses **Start GPS** on the Runner Beacon tab. This requests location permission from that device and sends its GPS points to the race. A viewer can press **Device location** to locate their own device on their map, but that viewer location is never uploaded as a runner track. Runner rows show the last GPS update; if the device stops sending, its last point remains visible and the status changes to offline.
+
+Signing in to the separate iOrienteering app does not grant this website access to the phone's GPS or account. Automatic GPS sharing from that app would require an official iOrienteering integration/API that provides the runner's consented location. Until then, runners must open this HTTPS tracker link and explicitly start GPS here. Background GPS behavior depends on the phone's browser and operating system; keep the tracker open while running.

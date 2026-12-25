@@ -49,6 +49,8 @@
       <div id="map"></div>
       <div class="row wrap" style="margin-top:8px">
         <button id="fit" class="primary">พอดีจอ</button>
+        <button id="btnLocateDevice">📍 ตำแหน่งอุปกรณ์นี้</button>
+        <span id="deviceLocationStatus" class="muted">ไม่ได้แชร์ตำแหน่งอุปกรณ์ผู้ชม</span>
         <span id="syncStatus" class="muted">เชื่อมต่อเพื่อเริ่ม</span>
       </div>
     </div>
@@ -71,7 +73,7 @@
         <div class="stat"><span class="muted">ความแม่นยำ</span><b id="accuracy">— m</b></div>
         <div class="stat"><span class="muted">จุดที่ส่ง</span><b id="points">0</b></div>
       </div>
-      <p id="log" class="muted">นักกีฬาทุกคนต้องใส่ Shortcode เดียวกัน ระบบส่ง GPS ต้องอนุญาตตำแหน่งและเปิดผ่าน HTTPS</p>
+      <p id="log" class="muted">ใส่ Shortcode เดียวกับสนาม แล้วกดเริ่มส่ง GPS ในหน้านี้ การล็อกอินในแอป iOrienteering อย่างเดียวไม่เปิด GPS ให้เว็บ ต้องอนุญาตตำแหน่งและเปิดผ่าน HTTPS</p>
     </div>
   </section>
   <section id="replayView" class="view">
@@ -116,7 +118,7 @@ const DEFAULT_FIREBASE_CONFIG={
 };
 const runners=new Map(),defaultCenter=[14.3235,101.3200];
 let map,replayMap,liveLayer,replayLayers=[],replayTrack=[],replayTimer=null,replayMarker=null,replayIndex=0;
-let watch=null,wake=null,points=[],lastPoint=null,lastSent=0,bc=null,db=null,auth=null,firebaseReady=Promise.resolve();
+let watch=null,wake=null,deviceLocationWatch=null,deviceLocationMarker=null,deviceAccuracyCircle=null,points=[],lastPoint=null,lastSent=0,bc=null,db=null,auth=null,firebaseReady=Promise.resolve();
 let activeCode='',runnerId='',sessionId='',unsubRunners=null,unsubSessions=null,writeErrorShown=false;
 
 function toast(text){const el=document.createElement('div');el.className='toast';el.textContent=text;document.body.appendChild(el);setTimeout(()=>el.remove(),3500)}
@@ -181,13 +183,18 @@ function upsert(r,render=true){
   const trail=Array.isArray(r.trail)?r.trail:(previous.trail||[]);
   const latLng=r.latLng||(Number.isFinite(r.lat)&&Number.isFinite(r.lng)?{lat:r.lat,lng:r.lng}:previous.latLng);
   const color=/^#[0-9a-f]{6}$/i.test(r.color||'')?r.color:(previous.color||'#38bdf8');
-  runners.set(r.id,{...previous,...r,color,trail,latLng,last:Date.now()});
+  const lastSeen=Number.isFinite(r.lastSeen)?r.lastSeen:(Number.isFinite(r.t)?r.t*1000:previous.lastSeen);
+  runners.set(r.id,{...previous,...r,color,trail,latLng,lastSeen});
   if(render)renderRunners();
 }
 function renderRunners(){
   const list=[...runners.values()].sort((a,b)=>(b.distance||0)-(a.distance||0));
   $('count').textContent=list.length+' คน';
-  $('runnerList').innerHTML=list.map(r=>`<div class="runner"><span class="dot" style="background:${esc(r.color||'#38bdf8')}"></span><div><b>${esc(r.name||'Runner')}</b><br><span class="muted">${esc(r.bib||'—')} · ${esc(r.category||'Open')} · ${esc(r.status||'live')}</span></div><div class="mono">${((r.distance||0)/1000).toFixed(2)} km<br><span class="muted">${r.last?new Date(r.last).toLocaleTimeString('th-TH'):''}</span></div></div>`).join('')||'<p class="muted">ยังไม่มีนักกีฬาส่งพิกัดใน Race นี้</p>';
+  $('runnerList').innerHTML=list.map(r=>{
+    const isFresh=Number.isFinite(r.lastSeen)&&Date.now()-r.lastSeen<45000;
+    const status=r.status==='finished'?'จบแล้ว':isFresh?'กำลังส่ง GPS':'ออฟไลน์ · ตำแหน่งล่าสุด';
+    return `<div class="runner"><span class="dot" style="background:${esc(r.color||'#38bdf8')}"></span><div><b>${esc(r.name||'Runner')}</b><br><span class="muted">${esc(r.bib||'—')} · ${esc(r.category||'Open')} · ${status}</span></div><div class="mono">${((r.distance||0)/1000).toFixed(2)} km<br><span class="muted">${r.lastSeen?new Date(r.lastSeen).toLocaleTimeString('th-TH'):'—'}</span></div></div>`;
+  }).join('')||'<p class="muted">ยังไม่มีนักกีฬาส่งพิกัดใน Race นี้</p>';
   if(!liveLayer)return;
   liveLayer.clearLayers();
   list.forEach(r=>{
@@ -222,6 +229,38 @@ function eventRef(){return db.collection('events').doc(docId(activeCode))}
 function sessionRef(){return eventRef().collection('sessions').doc(sessionId)}
 function trackRef(){return sessionRef().collection('tracks').doc(runnerId)}
 
+function toggleDeviceLocation(){
+  if(deviceLocationWatch!==null){
+    navigator.geolocation.clearWatch(deviceLocationWatch);deviceLocationWatch=null;
+    if(deviceLocationMarker)map.removeLayer(deviceLocationMarker);
+    if(deviceAccuracyCircle)map.removeLayer(deviceAccuracyCircle);
+    deviceLocationMarker=null;deviceAccuracyCircle=null;
+    $('btnLocateDevice').textContent='📍 ตำแหน่งอุปกรณ์นี้';
+    $('deviceLocationStatus').textContent='หยุดดูตำแหน่งอุปกรณ์นี้แล้ว';
+    return;
+  }
+  if(!navigator.geolocation){$('deviceLocationStatus').textContent='เบราว์เซอร์ไม่รองรับ GPS';return}
+  if(!map){$('deviceLocationStatus').textContent='แผนที่โหลดไม่ได้';return}
+  $('deviceLocationStatus').textContent='กำลังขอตำแหน่งอุปกรณ์นี้…';
+  deviceLocationWatch=navigator.geolocation.watchPosition(position=>{
+    const {latitude,longitude,accuracy}=position.coords,location=[latitude,longitude];
+    if(!deviceLocationMarker){
+      deviceLocationMarker=L.circleMarker(location,{radius:8,color:'#fff',weight:3,fillColor:'#38bdf8',fillOpacity:1}).addTo(map).bindPopup('ตำแหน่งอุปกรณ์ผู้ชม (ไม่ได้ส่งให้นักกีฬา)');
+      deviceAccuracyCircle=L.circle(location,{radius:accuracy,color:'#38bdf8',weight:1,fillOpacity:.08}).addTo(map);
+      map.setView(location,16);
+    }else{
+      deviceLocationMarker.setLatLng(location);
+      deviceAccuracyCircle.setLatLng(location).setRadius(accuracy);
+    }
+    $('deviceLocationStatus').textContent=`อุปกรณ์นี้ ±${Math.round(accuracy)} ม. · ไม่ได้แชร์`;
+  },error=>{
+    if(deviceLocationWatch!==null)navigator.geolocation.clearWatch(deviceLocationWatch);
+    deviceLocationWatch=null;$('btnLocateDevice').textContent='📍 ตำแหน่งอุปกรณ์นี้';
+    $('deviceLocationStatus').textContent='อ่านตำแหน่งไม่ได้: '+error.message;
+  },{enableHighAccuracy:true,maximumAge:3000,timeout:20000});
+  $('btnLocateDevice').textContent='■ หยุดตำแหน่งอุปกรณ์';
+}
+
 async function start(){
   if(!activeCode){toast('ใส่ Race Shortcode ก่อนเริ่มส่ง GPS');return}
   if(!navigator.geolocation){toast('เบราว์เซอร์ไม่รองรับ GPS');return}
@@ -253,7 +292,7 @@ async function start(){
     const point={lat:latLng.lat,lng:latLng.lng,t,distance:d};
     points.push(point);lastPoint=latLng;
     const trail=points.slice(-160).map(q=>({lat:q.lat,lng:q.lng,t:q.t}));
-    const payload={id:runnerId,bib:$('bib').value.trim()||'—',name:$('name').value.trim()||'Runner',category:$('cat').value.trim()||'Open',color:$('color').value,lat:latLng.lat,lng:latLng.lng,latLng,distance:d,t,trail,status:'running',ownerUid:auth?.currentUser?.uid||''};
+    const payload={id:runnerId,bib:$('bib').value.trim()||'—',name:$('name').value.trim()||'Runner',category:$('cat').value.trim()||'Open',color:$('color').value,lat:latLng.lat,lng:latLng.lng,latLng,distance:d,t,lastSeen:now,trail,status:'running',ownerUid:auth?.currentUser?.uid||''};
     upsert(payload);if(bc)bc.postMessage({type:'runner',payload});
     $('dist').textContent=(d/1000).toFixed(2)+' km';$('speed').textContent=speed.toFixed(1)+' km/h';$('accuracy').textContent=Math.round(p.coords.accuracy)+' m';$('points').textContent=points.length;
     $('log').textContent='ส่งพิกัดล่าสุด '+new Date().toLocaleTimeString('th-TH')+(db?' · Firebase online':' · Local only');
@@ -353,12 +392,14 @@ document.querySelectorAll('.tab').forEach(b=>b.onclick=()=>{
   setTimeout(()=>{if(map)map.invalidateSize();if(replayMap)replayMap.invalidateSize()},100);
 });
 $('connect').onclick=connect;$('start').onclick=start;$('stop').onclick=stop;
+$('btnLocateDevice').onclick=toggleDeviceLocation;
 $('fit').onclick=()=>{const coords=[...runners.values()].map(r=>r.latLng).filter(Boolean);if(map&&coords.length)map.fitBounds(coords,{padding:[30,30]})};
 $('btnSettings').onclick=()=>{$('modalSettings').classList.add('open');$('firebaseConfig').value=storedGet('iorienteering-firebase-config',JSON.stringify(DEFAULT_FIREBASE_CONFIG,null,2))};
 $('closeSettings').onclick=()=>$('modalSettings').classList.remove('open');
 $('saveSettings').onclick=()=>configureFirebase(firebaseConfigFromInput());
 $('clearSettings').onclick=()=>{storedRemove('iorienteering-firebase-config');$('firebaseConfig').value=JSON.stringify(DEFAULT_FIREBASE_CONFIG,null,2);configureFirebase(DEFAULT_FIREBASE_CONFIG)};
 $('shareRunner').onclick=()=>{const url=new URL(location.href);url.searchParams.set('code',activeCode);url.searchParams.set('mode','runner');if(navigator.clipboard?.writeText)navigator.clipboard.writeText(url.href).then(()=>toast('คัดลอกลิงก์ Runner แล้ว')).catch(()=>prompt('คัดลอกลิงก์นักกีฬา',url.href));else prompt('คัดลอกลิงก์นักกีฬา',url.href)};
+setInterval(renderRunners,10000);
 const params=new URLSearchParams(location.search),savedCode=storedGet('iorienteering-code');
 $('event').value=params.get('code')||params.get('event')||savedCode||$('event').value;
 if(params.get('mode')==='runner')document.querySelector('[data-view="runnerView"]').click();
