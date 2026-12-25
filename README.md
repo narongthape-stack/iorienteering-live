@@ -4,7 +4,7 @@ Static live GPS tracking and race replay app for GitHub Pages. A race shortcode 
 
 ## Firebase setup
 
-The supplied Firebase Web app configuration is preloaded, so the app attempts anonymous sign-in and Firestore connection automatically. This browser config is public by design; it is not an access-control secret. Firestore rules enforce access.
+The supplied Firebase Web app configuration is preloaded, so the app attempts anonymous sign-in and Firestore connection automatically. This browser config is public by design; it is not an access-control secret. Firestore rules enforce access. Restrict the Google API key's HTTP referrers to `https://narongthape-stack.github.io/*` and limit enabled APIs to those required by Firebase.
 
 In the Firebase project `iorswu`:
 
